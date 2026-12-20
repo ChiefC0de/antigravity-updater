@@ -261,14 +261,21 @@ pub fn detect_installed_version(
         .and_then(|text| last_started_version(&text).map(ToOwned::to_owned))
 }
 
-/// Version from the last `Starting app (vX.Y.Z)` line of an Antigravity `main.log`.
+/// Version from the last `Starting app (vX.Y.Z)` entry of an Antigravity `main.log`.
 fn last_started_version(log: &str) -> Option<&str> {
     const MARKER: &str = "Starting app (v";
     log.lines().rev().find_map(|line| {
-        let (_, rest) = line.rsplit_once(MARKER)?;
-        rest.split(|c: char| c == ')' || c.is_whitespace())
-            .next()
-            .filter(|version| !version.is_empty())
+        let mut remainder = line;
+        while let Some((before, after)) = remainder.rsplit_once(MARKER) {
+            if let Some((token, _)) = after.split_once(')')
+                && !token.is_empty()
+                && !token.chars().any(char::is_whitespace)
+            {
+                return Some(token);
+            }
+            remainder = before;
+        }
+        None
     })
 }
 
@@ -402,6 +409,9 @@ mod tests {
     #[rstest::rstest]
     #[case("Starting app (v1.2.3)\nStarting app (v2.0.1)\n", Some("2.0.1"))]
     #[case("noise\n[info] Starting app (v3.4.5) pid=1\nmore noise", Some("3.4.5"))]
+    #[case("Starting app (v1.2.3) ... Starting app (v)", Some("1.2.3"))]
+    #[case("Starting app (v1.2.3", None)]
+    #[case("Starting app (v1.2.3 extra)", None)]
     #[case("Starting app (v)\n", None)]
     #[case("nothing relevant", None)]
     fn parses_last_started_version_from_log(#[case] log: &str, #[case] expected: Option<&str>) {

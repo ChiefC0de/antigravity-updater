@@ -223,10 +223,17 @@ impl Ui {
         }
     }
 
+    /// Start a download progress bar; uses a bar with ETA when `total` is known, or a simple
+    /// elapsed/bytes display when the server omits `Content-Length`.
     #[must_use]
     pub fn progress(self, total: Option<u64>, message: &str) -> ProgressGuard {
         if self.mode == OutputMode::Styled {
-            let bar = cliclack::progress_bar(total.unwrap_or(0)).with_download_template();
+            let bar = match total {
+                Some(len) => cliclack::progress_bar(len).with_download_template(),
+                None => {
+                    cliclack::progress_bar(0).with_template("{msg} [{elapsed_precise}] {bytes}")
+                }
+            };
             bar.start(message);
             ProgressGuard {
                 inner: Some(bar),
@@ -249,7 +256,7 @@ fn prompt_error(what: &'static str) -> impl FnOnce(io::Error) -> AppError {
     }
 }
 
-/// Drop-safe wrapper around `cliclack::Spinner`.
+/// Thin wrapper around `cliclack`'s spinner (`indicatif` clears it on finish).
 pub struct SpinnerGuard {
     inner: Option<ProgressBar>,
 }

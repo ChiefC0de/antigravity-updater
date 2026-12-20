@@ -345,4 +345,23 @@ mod tests {
         restore_backup(&app_dir, &bkp).unwrap();
         assert_eq!(fs::read_to_string(app_dir.join("marker")).unwrap(), "ok");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_backups_ignores_symlinks_to_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        let real_backup = backups.join("1.0.0");
+        let external = dir.path().join("external");
+        fs::create_dir_all(&real_backup).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        std::os::unix::fs::symlink(&external, backups.join("symlinked")).unwrap();
+
+        let versions: Vec<String> = list_backups(&backups)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.version)
+            .collect();
+        assert_eq!(versions, vec!["1.0.0".to_string()]);
+    }
 }

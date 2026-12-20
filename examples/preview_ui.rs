@@ -38,14 +38,13 @@ fn main() {
     let total: u64 = 100_000_000;
     let steps: u64 = 20;
 
-    // Current `service.rs` flow: starts with `None`, then sets total from HTTP headers.
-    let mut deferred = ui.progress(None, "Downloading 1.2.3 (deferred total)");
-    deferred.set_length(total);
+    // Known total (matches `service.rs`, which constructs the bar on the first header callback).
+    let mut determinate = ui.progress(Some(total), "Downloading 1.2.3 (known total)");
     for step in 1..=steps {
         pause(ui, 80);
-        deferred.set_position((total / steps) * step);
+        determinate.set_position((total / steps) * step);
     }
-    deferred.stop("Downloaded 1.2.3 (deferred total)");
+    determinate.stop("Downloaded 1.2.3 (known total)");
 
     // Fallback when server sends no Content-Length.
     let mut unknown = ui.progress(None, "Downloading 1.2.3 (unknown total)");
@@ -54,14 +53,6 @@ fn main() {
         unknown.set_position((total / steps) * step);
     }
     unknown.stop("Downloaded 1.2.3 (unknown total)");
-
-    // Known upfront total.
-    let mut determinate = ui.progress(Some(total), "Downloading 1.2.3 (total = Some)");
-    for step in 1..=steps {
-        pause(ui, 80);
-        determinate.set_position((total / steps) * step);
-    }
-    determinate.stop("Downloaded 1.2.3 (total = Some)");
 
     ui.outro("Preview complete");
 }

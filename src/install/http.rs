@@ -524,4 +524,59 @@ mod tests {
 
         assert_eq!(std::fs::read(&dest).unwrap(), full);
     }
+
+    #[tokio::test]
+    async fn fails_on_read_timeout_when_server_stalls() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/pkg.tar.gz"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(250))
+                    .set_body_bytes("slow"),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pkg.tar.gz");
+        let url = Url::parse(&format!("{}/pkg.tar.gz", server.uri())).unwrap();
+        let client = reqwest::Client::builder()
+            .read_timeout(Duration::from_millis(60))
+            .build()
+            .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let err = download_inner(&client, &url, &dest, None, &mut |_, _| {}, &cancel)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, AppError::Network(_)));
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn cancels_download_and_preserves_part_file() {
+        let server = MockServer::start().await;
+        let payload = vec![b'a'; 1024];
+        Mock::given(method("GET"))
+            .and(path("/pkg.tar.gz"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(payload))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pkg.tar.gz");
+        let url = Url::parse(&format!("{}/pkg.tar.gz", server.uri())).unwrap();
+        let client = reqwest::Client::new();
+        let cancel = Arc::new(AtomicBool::new(true));
+
+        let err = download_inner(&client, &url, &dest, None, &mut |_, _| {}, &cancel)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, AppError::Interrupted));
+        assert!(!dest.exists());
+        assert!(part_path_for(&dest).exists());
+    }
 }

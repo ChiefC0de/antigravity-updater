@@ -304,7 +304,12 @@ fn cmd_migrate(ctx: &Context, yes: bool) -> Result<()> {
 fn run_default(ctx: &Context, yes: bool) -> Result<()> {
     let ui = ctx.ui;
     ui.intro("make-agy");
-    let report = service::check(ctx)?;
+    let report = ui.with_spinner(
+        "Checking latest Antigravity release...",
+        |report: &CheckReport| format!("Latest release: {}", report.latest_version),
+        "Failed to check latest release",
+        || service::check(ctx),
+    )?;
     if ui.is_json() {
         return ui.print_json(&report);
     }

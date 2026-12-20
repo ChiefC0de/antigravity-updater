@@ -131,6 +131,19 @@ impl<'a> Context<'a> {
             .fetch_latest(&self.cfg.download_page, self.arch)?;
         Ok(self.latest.get_or_init(|| release))
     }
+
+    /// Fetch the latest release under a spinner, skipping the spinner when already cached.
+    fn resolve_latest(&self) -> Result<&Release> {
+        if let Some(release) = self.latest.get() {
+            return Ok(release);
+        }
+        self.ui.with_spinner(
+            "Checking latest Antigravity release...",
+            |release: &&Release| format!("Latest release: {}", release.version),
+            "Failed to check latest release",
+            || self.latest_release(),
+        )
+    }
 }
 
 /// Default location of Antigravity's `main.log` for fallback version detection.
@@ -164,12 +177,7 @@ pub fn install_or_update(ctx: &Context, opts: &InstallOptions) -> Result<Option<
     }
 
     let installed = ctx.installed_version();
-    let release = ctx.ui.with_spinner(
-        "Checking latest Antigravity release...",
-        |release: &&Release| format!("Latest release: {}", release.version),
-        "Failed to check latest release",
-        || ctx.latest_release(),
-    )?;
+    let release = ctx.resolve_latest()?;
 
     if !opts.force && !is_update_available(installed.as_deref(), &release.version) {
         ctx.ui.success(&format!(
@@ -295,28 +303,30 @@ impl<'a> Transaction<'a> {
     fn download(&mut self) -> Result<()> {
         self.enter(Stage::Downloading)?;
         let version = &self.release.version;
-        let mut progress = self
-            .ctx
-            .ui
-            .progress(None, &format!("Downloading {version}"));
+        let ui = self.ctx.ui;
+        let mut progress = None;
         let result = self.ctx.http()?.download(
             self.release,
             &self.tarball,
             self.ctx.cfg.sha256.as_deref(),
             &mut |done, total| {
+                let bar = progress
+                    .get_or_insert_with(|| ui.progress(total, &format!("Downloading {version}")));
                 if let Some(len) = total {
-                    progress.set_length(len);
+                    bar.set_length(len);
                 }
-                progress.set_position(done);
+                bar.set_position(done);
             },
             self.ctx.cancel,
         );
-        match result {
-            Ok(()) => progress.stop(&format!("Downloaded {version}")),
-            Err(err) => {
-                progress.error("Download failed");
+        match (result, progress) {
+            (Ok(()), Some(bar)) => bar.stop(&format!("Downloaded {version}")),
+            (Err(err), Some(bar)) => {
+                bar.error("Download failed");
                 return Err(err);
             }
+            (Ok(()), None) => {}
+            (Err(err), None) => return Err(err),
         }
         self.enter(Stage::Verifying)
     }
@@ -672,5 +682,51 @@ mod tests {
         );
         assert!(!cfg.staging_dir().exists());
         assert!(fs_ops::load_state(&cfg.state_dir()).unwrap().is_none());
+    }
+
+    #[test]
+    fn fetches_latest_release_only_once_per_context() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (server, uri) = rt.block_on(async {
+            let server = wiremock::MockServer::start().await;
+            let html = r#"<a href="https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-abc/linux-x64/Antigravity.tar.gz">dl</a>"#;
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/download/"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(html))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let uri = server.uri();
+            (server, uri)
+        });
+        drop(rt);
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            install_dir: dir.path().to_path_buf(),
+            download_page: Url::parse(&format!("{uri}/download/")).unwrap(),
+            backup_count: 2,
+            sha256: None,
+            auto_launch: false,
+            stop_timeout: std::time::Duration::from_secs(5),
+            keep_tarball: false,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ctx = Context::new(
+            &cfg,
+            Arch::X64,
+            dir.path(),
+            Ui::detect(false, true),
+            &cancel,
+        );
+
+        let report = check(&ctx).unwrap();
+        let cached = ctx.resolve_latest().unwrap();
+        assert_eq!(report.latest_version, "2.39.0");
+        assert_eq!(cached.version, Version::new(2, 39, 0));
+        drop(server);
     }
 }
