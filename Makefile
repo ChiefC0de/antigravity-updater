@@ -8,10 +8,9 @@ INSTALL_BIN ?= $(HOME)/.local/bin
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
-build: ## Build release binary in Docker (target/release/make-agy)
-	$(DOCKER_RUN) cargo build --release
+build: ## Build release binary in Docker and copy to target/release/make-agy
+	$(DOCKER_RUN) sh -c 'cargo build --release && install -Dm755 "$$CARGO_TARGET_DIR/release/make-agy" target/release/make-agy'
 
-install: override CARGO_TARGET_DIR :=
 install: build ## Build and install make-agy to $(INSTALL_BIN)
 	install -Dm755 target/release/make-agy "$(INSTALL_BIN)/make-agy"
 
