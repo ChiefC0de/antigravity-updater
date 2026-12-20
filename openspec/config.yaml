@@ -1,0 +1,7 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  Project: `make-agy`, a Rust CLI (edition 2024) that installs/updates/rolls back Antigravity Desktop on Linux.
+  Structured module layout in `src/` (`core/`, `install/`, `system/`, `cli/`, plus `service.rs`). Follow `CONTRIBUTING.md`.
+  Write artifacts in English, concise. Specs describe behavior only (no library names).

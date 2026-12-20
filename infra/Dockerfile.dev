@@ -1,0 +1,10 @@
+# Development / test image for make-agy. Nothing is installed on the host.
+FROM rust:1-bookworm
+RUN rustup component add rustfmt clippy \
+ && apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+ENV CARGO_HOME=/cache/cargo \
+    CARGO_TARGET_DIR=/cache/target \
+    CARGO_TERM_COLOR=always
+RUN mkdir -p /cache/home && chmod -R 777 /cache
+WORKDIR /work

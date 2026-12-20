@@ -1,0 +1,8 @@
+# Builds a static-ish release binary: `docker compose run --rm release`
+FROM rust:1-bookworm AS build
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked
+
+FROM scratch AS out
+COPY --from=build /src/target/release/make-agy /make-agy

@@ -1,0 +1,62 @@
+[package]
+name = "make-agy"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Install, update and roll back Antigravity Desktop on Linux"
+license = "MIT"
+readme = "README.md"
+
+[lib]
+name = "make_agy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "make-agy"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+
+[profile.release]
+lto = true
+strip = true
+
+[dependencies]
+chrono = { version = "0.4.46", features = ["serde"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+clap_complete = "4.6.12"
+cliclack = "0.5.8"
+console = "0.16.8"
+dirs = "7.0.0"
+dotenvy = "0.15.7"
+flate2 = "1.1.11"
+futures-util = "0.3.34"
+hex = "0.4.3"
+nix = { version = "0.32.0", features = ["signal", "process"] }
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
+semver = { version = "1.0.28", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.0"
+tar = "0.4.47"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "time", "fs"] }
+url = { version = "2.5.9", features = ["serde"] }
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+mockall = "0.15.0"
+predicates = "3.1.4"
+rstest = "0.29.1"
+tempfile = "3.27.0"
+wiremock = "0.6.5"

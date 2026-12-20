@@ -1,0 +1,19 @@
+# All cargo commands run in containers; the host needs only Docker.
+#   docker compose run --rm dev cargo test
+#   docker compose run --rm -e CARGO_TARGET_DIR=/cache/target-<agent> dev cargo clippy --all-targets -- -D warnings
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.dev
+    user: "1000:1000"
+    working_dir: /work
+    volumes:
+      - .:/work
+      - cargo-cache:/cache
+    environment:
+      HOME: /cache/home
+    network_mode: bridge
+    # Tests must never see the host's real Antigravity install or home.
+volumes:
+  cargo-cache:
