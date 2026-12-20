@@ -108,10 +108,10 @@ pub fn list_backups(backups_dir: &Path) -> Result<Vec<Backup>> {
     for entry_res in entries {
         let entry = entry_res.map_err(AppError::io("read dir entry", backups_dir))?;
         let path = entry.path();
-        if !path.is_dir() {
+        let meta = entry.metadata().map_err(AppError::io("stat", &path))?;
+        if !meta.is_dir() {
             continue;
         }
-        let meta = fs::metadata(&path).map_err(AppError::io("stat", &path))?;
         let modified: DateTime<Utc> = meta.modified().map_or_else(|_| Utc::now(), DateTime::from);
         let version = entry.file_name().to_string_lossy().into_owned();
         backups.push(Backup {

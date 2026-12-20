@@ -1,11 +1,10 @@
 //! Safe tar.gz extraction and Electron ASAR reading.
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use flate2::read::GzDecoder;
-use regex::Regex;
 use serde_json::Value;
 use tar::{Archive, EntryType};
 
@@ -30,7 +29,7 @@ pub fn extract_tar_gz(tarball: &Path, dest: &Path, expected_root: &str) -> Resul
 
 fn extract_tar_gz_inner(tarball: &Path, dest: &Path, expected_root: &str) -> Result<PathBuf> {
     let file = File::open(tarball).map_err(AppError::io("open", tarball))?;
-    let gz = GzDecoder::new(file);
+    let gz = GzDecoder::new(BufReader::new(file));
     let mut archive = Archive::new(gz);
     archive.set_preserve_permissions(true);
 
@@ -257,15 +256,20 @@ pub fn detect_installed_version(
         }
     }
 
-    if let Ok(text) = fs::read_to_string(main_log)
-        && let Ok(re) = Regex::new(r"Starting app \(v([^)\s]+)\)")
-        && let Some(caps) = re.captures_iter(&text).last()
-        && let Some(m) = caps.get(1)
-    {
-        return Some(m.as_str().to_string());
-    }
+    fs::read_to_string(main_log)
+        .ok()
+        .and_then(|text| last_started_version(&text).map(ToOwned::to_owned))
+}
 
-    None
+/// Version from the last `Starting app (vX.Y.Z)` line of an Antigravity `main.log`.
+fn last_started_version(log: &str) -> Option<&str> {
+    const MARKER: &str = "Starting app (v";
+    log.lines().rev().find_map(|line| {
+        let (_, rest) = line.rsplit_once(MARKER)?;
+        rest.split(|c: char| c == ')' || c.is_whitespace())
+            .next()
+            .filter(|version| !version.is_empty())
+    })
 }
 
 #[cfg(test)]
@@ -393,6 +397,15 @@ mod tests {
 
         let ver = detect_installed_version(&app_dir, dir.path(), &dir.path().join("missing.log"));
         assert_eq!(ver, Some("2.39.0".to_string()));
+    }
+
+    #[rstest::rstest]
+    #[case("Starting app (v1.2.3)\nStarting app (v2.0.1)\n", Some("2.0.1"))]
+    #[case("noise\n[info] Starting app (v3.4.5) pid=1\nmore noise", Some("3.4.5"))]
+    #[case("Starting app (v)\n", None)]
+    #[case("nothing relevant", None)]
+    fn parses_last_started_version_from_log(#[case] log: &str, #[case] expected: Option<&str>) {
+        assert_eq!(last_started_version(log), expected);
     }
 
     #[test]
