@@ -1,5 +1,5 @@
 CARGO_TARGET_DIR ?=
-DOCKER_RUN := docker compose run --rm $(if $(CARGO_TARGET_DIR),-e CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)) dev
+DOCKER_RUN = docker compose run --rm $(if $(CARGO_TARGET_DIR),-e CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" )dev
 INSTALL_BIN ?= $(HOME)/.local/bin
 
 .DEFAULT_GOAL := help
@@ -11,9 +11,9 @@ help: ## Show available targets
 build: ## Build release binary in Docker (target/release/make-agy)
 	$(DOCKER_RUN) cargo build --release
 
-install: ## Build and install make-agy to $(INSTALL_BIN)
-	docker compose run --rm dev cargo build --release
-	install -Dm755 target/release/make-agy $(INSTALL_BIN)/make-agy
+install: override CARGO_TARGET_DIR :=
+install: build ## Build and install make-agy to $(INSTALL_BIN)
+	install -Dm755 target/release/make-agy "$(INSTALL_BIN)/make-agy"
 
 fmt: ## Format Rust code
 	$(DOCKER_RUN) cargo fmt --all
