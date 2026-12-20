@@ -228,13 +228,19 @@ pub fn read_asar_file(app_dir: &Path, name: &str) -> Result<Vec<u8>> {
 }
 
 /// Installed version: asar `package.json` → `<install_dir>/.installed-version` → last
-/// `Starting app (vX.Y.Z)` in `main_log`. `None` if nothing found.
+/// `Starting app (vX.Y.Z)` in `main_log`. Returns `None` if `app_dir` does not exist
+/// or nothing is found.
 #[must_use]
 pub fn detect_installed_version(
     app_dir: &Path,
     install_dir: &Path,
     main_log: &Path,
 ) -> Option<String> {
+    // Do not fall back to a global main.log or stale marker when app_dir is absent.
+    if !app_dir.is_dir() {
+        return None;
+    }
+
     if let Ok(bytes) = read_asar_file(app_dir, "package.json")
         && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
         && let Some(ver) = val.get("version").and_then(Value::as_str)
@@ -390,9 +396,22 @@ mod tests {
     }
 
     #[test]
+    fn returns_none_when_app_dir_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("Antigravity-x64");
+        let log = dir.path().join("main.log");
+        let mut f = File::create(&log).unwrap();
+        writeln!(f, "Starting app (v2.42.0)").unwrap();
+        fs::write(dir.path().join(".installed-version"), "2.5.0\n").unwrap();
+
+        assert_eq!(detect_installed_version(&app_dir, dir.path(), &log), None);
+    }
+
+    #[test]
     fn falls_back_to_installed_version_then_main_log() {
         let dir = tempfile::tempdir().unwrap();
         let app_dir = dir.path().join("Antigravity-x64");
+        fs::create_dir_all(&app_dir).unwrap();
         let log = dir.path().join("main.log");
         let mut f = File::create(&log).unwrap();
         writeln!(f, "Starting app (v1.2.3)").unwrap();
