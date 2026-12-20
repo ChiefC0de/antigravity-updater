@@ -3,14 +3,16 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use regex::Regex;
-use reqwest::StatusCode;
 use reqwest::header::{CONTENT_RANGE, RANGE};
+use reqwest::{Response, StatusCode};
 use semver::Version;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::fs::{File, OpenOptions};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use url::Url;
 
 use crate::core::domain::{Arch, Cancel, Release};
@@ -18,6 +20,12 @@ use crate::core::error::{AppError, Result};
 
 const ALLOWED_HOST: &str = "storage.googleapis.com";
 const ALLOWED_PATH_PREFIX: &str = "/antigravity-public/antigravity-hub/";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum silence between received chunks, not a cap on the whole download.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_BUFFER_BYTES: usize = 256 * 1024;
+const HASH_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Allow only `https://storage.googleapis.com/antigravity-public/antigravity-hub/...`.
 pub fn validate_download_url(url: &Url) -> Result<()> {
@@ -89,7 +97,7 @@ pub fn parse_release(html: &str, arch: Arch) -> Result<Release> {
 }
 
 /// GET the page and parse it. The result URL must pass [`validate_download_url`].
-pub async fn fetch_latest(client: &reqwest::Client, page: &Url, arch: Arch) -> Result<Release> {
+async fn fetch_latest(client: &reqwest::Client, page: &Url, arch: Arch) -> Result<Release> {
     let response = client
         .get(page.clone())
         .send()
@@ -116,30 +124,59 @@ pub async fn fetch_latest(client: &reqwest::Client, page: &Url, arch: Arch) -> R
     Ok(release)
 }
 
-/// Download `release` to `dest` via a resumable `<dest>.part` file.
-///
-/// Resumes with HTTP `Range` if `<dest>.part` exists, verifies `Content-Length` and optional
-/// SHA-256 (hex, case-insensitive), then renames to `dest`. On checksum mismatch deletes the part
-/// file. Calls `progress(done_bytes, total_bytes)` and polls `cancel` between chunks, returning
-/// `AppError::Interrupted` while keeping `.part`.
-pub async fn download(
-    client: &reqwest::Client,
-    release: &Release,
-    dest: &Path,
-    expected_sha256: Option<&str>,
-    progress: &mut (dyn FnMut(u64, Option<u64>) + Send),
-    cancel: &Cancel,
-) -> Result<()> {
-    validate_download_url(&release.url)?;
-    download_inner(
-        client,
-        &release.url,
-        dest,
-        expected_sha256,
-        progress,
-        cancel,
-    )
-    .await
+/// HTTP client bundled with the single-threaded runtime that drives it. Keeps every caller
+/// synchronous: async code stays confined to this module.
+pub struct Http {
+    client: reqwest::Client,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Http {
+    /// Build a client with connect/read timeouts so a stalled server cannot hang the CLI.
+    pub fn new() -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("make-agy/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .build()
+            .map_err(|err| AppError::Network(format!("build HTTP client: {err}")))?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| AppError::Network(format!("init async runtime: {err}")))?;
+        Ok(Self { client, runtime })
+    }
+
+    /// Scrape the download page for the newest release of `arch`.
+    pub fn fetch_latest(&self, page: &Url, arch: Arch) -> Result<Release> {
+        self.runtime
+            .block_on(fetch_latest(&self.client, page, arch))
+    }
+
+    /// Download `release` to `dest` via a resumable `<dest>.part` file.
+    ///
+    /// Resumes with HTTP `Range` if `<dest>.part` exists, verifies `Content-Length` and optional
+    /// SHA-256 (hex, case-insensitive), then renames to `dest`. On checksum mismatch deletes the
+    /// part file. Calls `progress(done_bytes, total_bytes)` and polls `cancel` between chunks,
+    /// returning `AppError::Interrupted` while keeping `.part`.
+    pub fn download(
+        &self,
+        release: &Release,
+        dest: &Path,
+        expected_sha256: Option<&str>,
+        progress: &mut (dyn FnMut(u64, Option<u64>) + Send),
+        cancel: &Cancel,
+    ) -> Result<()> {
+        validate_download_url(&release.url)?;
+        self.runtime.block_on(download_inner(
+            &self.client,
+            &release.url,
+            dest,
+            expected_sha256,
+            progress,
+            cancel,
+        ))
+    }
 }
 
 fn part_path_for(dest: &Path) -> PathBuf {
@@ -175,69 +212,39 @@ async fn download_inner(
         .await
         .map_or(0, |meta| meta.len());
 
-    let mut response = send_download_request(client, url, existing_len).await?;
-    if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-        // Retry once from byte 0 when the cached partial file no longer aligns.
-        response = send_download_request(client, url, 0).await?;
+    let response = request_download(client, url, existing_len).await?;
+    let resuming = response.status() == StatusCode::PARTIAL_CONTENT && existing_len > 0;
+    let total = expected_total(&response, resuming, existing_len);
+
+    // Hash while streaming so the finished tarball is not read back from disk; a resumed
+    // download only needs its already-written prefix hashed.
+    let mut hasher = expected_sha256.map(|_| Sha256::new());
+    if resuming && let Some(hasher) = hasher.as_mut() {
+        hash_file_into(hasher, &part_path).await?;
     }
 
-    let status = response.status();
-    if !status.is_success() {
-        return Err(AppError::Network(format!(
-            "download {url} returned HTTP {status}"
-        )));
-    }
-
-    let resuming = status == StatusCode::PARTIAL_CONTENT && existing_len > 0;
-    let total = if resuming {
-        response
-            .headers()
-            .get(CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_content_range_total)
-            .or_else(|| response.content_length().map(|len| len + existing_len))
-    } else {
-        response.content_length()
-    };
-
-    let mut file = if resuming {
-        tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&part_path)
-            .await
-            .map_err(AppError::io("open", &part_path))?
-    } else {
-        tokio::fs::File::create(&part_path)
-            .await
-            .map_err(AppError::io("create", &part_path))?
-    };
-
+    let mut file = open_part_file(&part_path, resuming).await?;
     let mut done = if resuming { existing_len } else { 0 };
     progress(done, total);
 
     let mut stream = response.bytes_stream();
-    while let Some(chunk_res) = stream.next().await {
+    while let Some(chunk) = stream.next().await {
         if cancel.load(Ordering::Relaxed) {
-            let _ = file.flush().await;
-            let _ = file.sync_all().await;
+            // Best effort: the interrupt is reported regardless of flush errors.
+            let _ = persist(file, &part_path).await;
             return Err(AppError::Interrupted);
         }
-        let chunk = chunk_res.map_err(|err| AppError::Network(format!("stream {url}: {err}")))?;
+        let chunk = chunk.map_err(|err| AppError::Network(format!("stream {url}: {err}")))?;
         file.write_all(&chunk)
             .await
             .map_err(AppError::io("write", &part_path))?;
+        if let Some(hasher) = hasher.as_mut() {
+            hasher.update(&chunk);
+        }
         done += chunk.len() as u64;
         progress(done, total);
     }
-
-    file.flush()
-        .await
-        .map_err(AppError::io("flush", &part_path))?;
-    file.sync_all()
-        .await
-        .map_err(AppError::io("sync", &part_path))?;
-    drop(file);
+    persist(file, &part_path).await?;
 
     if let Some(expected_total) = total
         && done != expected_total
@@ -247,15 +254,8 @@ async fn download_inner(
         )));
     }
 
-    if let Some(expected_hex) = expected_sha256 {
-        let actual_hex = sha256_file(&part_path).await?;
-        if !actual_hex.eq_ignore_ascii_case(expected_hex) {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(AppError::ChecksumMismatch {
-                expected: expected_hex.to_ascii_lowercase(),
-                actual: actual_hex,
-            });
-        }
+    if let (Some(expected), Some(hasher)) = (expected_sha256, hasher) {
+        verify_checksum(expected, hasher, &part_path).await?;
     }
 
     tokio::fs::rename(&part_path, dest)
@@ -265,11 +265,31 @@ async fn download_inner(
     Ok(())
 }
 
+/// Send the (possibly ranged) request, retrying once from byte 0 when the cached partial file
+/// no longer aligns with the server copy.
+async fn request_download(
+    client: &reqwest::Client,
+    url: &Url,
+    existing_len: u64,
+) -> Result<Response> {
+    let mut response = send_download_request(client, url, existing_len).await?;
+    if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        response = send_download_request(client, url, 0).await?;
+    }
+    let status = response.status();
+    if !status.is_success() {
+        return Err(AppError::Network(format!(
+            "download {url} returned HTTP {status}"
+        )));
+    }
+    Ok(response)
+}
+
 async fn send_download_request(
     client: &reqwest::Client,
     url: &Url,
     offset: u64,
-) -> Result<reqwest::Response> {
+) -> Result<Response> {
     let mut req = client.get(url.clone());
     if offset > 0 {
         req = req.header(RANGE, format!("bytes={offset}-"));
@@ -279,23 +299,72 @@ async fn send_download_request(
         .map_err(|err| AppError::Network(format!("GET {url}: {err}")))
 }
 
-async fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = tokio::fs::File::open(path)
+/// Full file size in bytes, if the server disclosed it.
+fn expected_total(response: &Response, resuming: bool, existing_len: u64) -> Option<u64> {
+    if !resuming {
+        return response.content_length();
+    }
+    response
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_content_range_total)
+        .or_else(|| response.content_length().map(|len| len + existing_len))
+}
+
+async fn open_part_file(part_path: &Path, resuming: bool) -> Result<BufWriter<File>> {
+    let file = if resuming {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(part_path)
+            .await
+            .map_err(AppError::io("open", part_path))?
+    } else {
+        File::create(part_path)
+            .await
+            .map_err(AppError::io("create", part_path))?
+    };
+    Ok(BufWriter::with_capacity(WRITE_BUFFER_BYTES, file))
+}
+
+/// Flush buffered bytes and fsync so a later resume sees everything that was received.
+async fn persist(mut file: BufWriter<File>, part_path: &Path) -> Result<()> {
+    file.flush()
         .await
-        .map_err(AppError::io("open", path))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0_u8; 64 * 1024].into_boxed_slice();
+        .map_err(AppError::io("flush", part_path))?;
+    file.get_ref()
+        .sync_all()
+        .await
+        .map_err(AppError::io("sync", part_path))
+}
+
+/// Compare the streamed digest with `expected_hex`; a mismatch discards the part file.
+async fn verify_checksum(expected_hex: &str, hasher: Sha256, part_path: &Path) -> Result<()> {
+    let actual_hex = hex::encode(hasher.finalize());
+    if actual_hex.eq_ignore_ascii_case(expected_hex) {
+        return Ok(());
+    }
+    let _ = tokio::fs::remove_file(part_path).await;
+    Err(AppError::ChecksumMismatch {
+        expected: expected_hex.to_ascii_lowercase(),
+        actual: actual_hex,
+    })
+}
+
+async fn hash_file_into(hasher: &mut Sha256, path: &Path) -> Result<()> {
+    let mut file = File::open(path).await.map_err(AppError::io("open", path))?;
+    let mut buf = vec![0_u8; HASH_BUFFER_BYTES].into_boxed_slice();
     loop {
         let n = file
             .read(&mut buf)
             .await
             .map_err(AppError::io("read", path))?;
         if n == 0 {
-            break;
+            return Ok(());
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(hasher.finalize()))
 }
 
 #[cfg(test)]

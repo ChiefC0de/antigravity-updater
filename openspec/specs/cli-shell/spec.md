@@ -33,3 +33,10 @@ The system SHALL exit 0 on success or up-to-date, 1 on failure, 2 on usage error
 #### Scenario: Ctrl+C
 - **WHEN** the user interrupts an install
 - **THEN** state is preserved and exit code is 130
+
+### Requirement: Download progress display
+In styled mode the download progress bar SHALL show elapsed time, transferred and total size in human-readable binary units, and an estimated remaining time. The total SHALL be taken from the server response (including resumed downloads).
+
+#### Scenario: Known total size
+- **WHEN** the server reports the archive size
+- **THEN** the bar shows e.g. `47.68 MiB/95.37 MiB (1s)` and fills proportionally

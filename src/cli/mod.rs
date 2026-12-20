@@ -3,16 +3,17 @@
 pub mod ui;
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
+use serde::Serialize;
 
 use crate::cli::ui::Ui;
 use crate::core::config::Config;
 use crate::core::domain::{Arch, Cancel};
 use crate::core::error::{AppError, Result};
-use crate::service::{self, InstallOptions, RecoveryChoice};
+use crate::service::{self, CheckReport, Context, InstallOptions, ListReport, RecoveryChoice};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -110,12 +111,10 @@ pub struct RecoverArgs {
 
 impl UpdateArgs {
     fn to_options(&self, yes: bool) -> InstallOptions {
-        let launch = if self.launch {
-            Some(true)
-        } else if self.no_launch {
-            Some(false)
-        } else {
-            None
+        let launch = match (self.launch, self.no_launch) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
         };
         InstallOptions {
             force: self.force,
@@ -123,6 +122,21 @@ impl UpdateArgs {
             yes,
             launch,
             keep_tarball: self.keep_tarball.then_some(true),
+        }
+    }
+}
+
+impl RecoverArgs {
+    /// `None` means "ask the user".
+    const fn choice(&self) -> Option<RecoveryChoice> {
+        if self.resume {
+            Some(RecoveryChoice::Resume)
+        } else if self.rollback {
+            Some(RecoveryChoice::RollbackAndClean)
+        } else if self.clean {
+            Some(RecoveryChoice::CleanOnly)
+        } else {
+            None
         }
     }
 }
@@ -139,11 +153,10 @@ pub fn run(cli: Cli, cancel: &Cancel) -> i32 {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "top-level subcommand dispatch table")]
 fn dispatch(cli: Cli, ui: Ui, cancel: &Cancel) -> Result<()> {
+    // Completions need neither configuration nor a supported architecture.
     if let Some(Command::Completions { shell }) = cli.command {
-        let mut cmd = Cli::command();
-        generate(shell, &mut cmd, "make-agy", &mut io::stdout());
+        print_completions(shell);
         return Ok(());
     }
 
@@ -156,167 +169,159 @@ fn dispatch(cli: Cli, ui: Ui, cancel: &Cancel) -> Result<()> {
         reason: format!("unsupported CPU architecture: {}", std::env::consts::ARCH),
     })?;
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let ctx = Context::new(&cfg, arch, &home, ui, cancel);
+    let yes = cli.yes;
 
     match cli.command {
-        None => run_default(&cfg, arch, &home, ui, cli.yes, cancel),
-        Some(Command::Check) => {
-            let report = service::check(&cfg, arch, &home)?;
-            if ui.is_json() {
-                ui.print_json(&report)?;
-            } else {
-                ui.status_card(
-                    report.installed_version.as_deref(),
-                    Some(&report.latest_version),
-                    report.update_available,
-                    arch,
-                );
-            }
-            Ok(())
-        }
-        Some(Command::Install(args) | Command::Update(args)) => {
-            ui.intro("make-agy");
-            let opts = args.to_options(cli.yes);
-            let installed = service::install_or_update(&cfg, arch, &home, ui, &opts, cancel)?;
-            if ui.is_json() {
-                ui.print_json(&serde_json::json!({
-                    "updated": installed.is_some(),
-                    "version": installed.map(|r| r.version.to_string()),
-                }))?;
-            } else {
-                ui.outro("Done");
-            }
-            Ok(())
-        }
-        Some(Command::Rollback { version }) => {
-            let restored = service::rollback(&cfg, arch, &home, version.as_deref())?;
-            if ui.is_json() {
-                ui.print_json(&restored)?;
-            } else {
-                ui.success(&format!("Rolled back to {}", restored.version));
-            }
-            Ok(())
-        }
-        Some(Command::List) => {
-            let report = service::list(&cfg, arch, &home)?;
-            if ui.is_json() {
-                ui.print_json(&report)?;
-            } else {
-                ui.info(&format!(
-                    "Installed: {} ({})",
-                    report
-                        .installed_version
-                        .as_deref()
-                        .unwrap_or("not installed"),
-                    report.install_dir.display()
-                ));
-                if report.backups.is_empty() {
-                    ui.info("Backups: none");
-                } else {
-                    for bkp in &report.backups {
-                        ui.info(&format!(
-                            "Backup: {} ({})",
-                            bkp.version,
-                            bkp.modified.format("%Y-%m-%d %H:%M")
-                        ));
-                    }
-                }
-            }
-            Ok(())
-        }
-        Some(Command::Agy) => {
-            let report = service::update_agy("agy")?;
-            if ui.is_json() {
-                ui.print_json(&report)?;
-            } else {
-                ui.info(&format!(
-                    "agy: {} -> {}",
-                    report.before.as_deref().unwrap_or("unknown"),
-                    report.after.as_deref().unwrap_or("unknown")
-                ));
-                if !report.output.is_empty() {
-                    println!("{}", report.output);
-                }
-            }
-            Ok(())
-        }
-        Some(Command::Desktop { remove }) => {
-            service::desktop_action(&cfg, arch, &home, remove)?;
-            if remove {
-                ui.success("Removed desktop entry and icon");
-            } else {
-                ui.success("Updated desktop entry and icon");
-            }
-            Ok(())
-        }
-        Some(Command::Migrate) => {
-            let report = service::migrate("agy", &home, ui, cli.yes)?;
-            if ui.is_json() {
-                ui.print_json(&report)?;
-            } else {
-                if let Some(list) = report.plugin_list {
-                    println!("{list}");
-                }
-                ui.success("Migration check complete");
-            }
-            Ok(())
-        }
+        None => run_default(&ctx, yes),
+        Some(Command::Check) => cmd_check(&ctx),
+        Some(Command::Install(args) | Command::Update(args)) => cmd_install(&ctx, &args, yes),
+        Some(Command::Rollback { version }) => cmd_rollback(&ctx, version.as_deref()),
+        Some(Command::List) => cmd_list(&ctx),
+        Some(Command::Agy) => cmd_agy(ui),
+        Some(Command::Desktop { remove }) => cmd_desktop(&ctx, remove),
+        Some(Command::Migrate) => cmd_migrate(&ctx, yes),
         Some(Command::Recover(args)) => {
-            let choice = if args.resume {
-                Some(RecoveryChoice::Resume)
-            } else if args.rollback {
-                Some(RecoveryChoice::RollbackAndClean)
-            } else if args.clean {
-                Some(RecoveryChoice::CleanOnly)
-            } else {
-                None
-            };
             let opts = InstallOptions {
-                yes: cli.yes,
+                yes,
                 ..InstallOptions::default()
             };
-            service::recover(&cfg, arch, &home, ui, choice, &opts, cancel)
+            service::recover(&ctx, args.choice(), &opts)
         }
+        // Already handled before configuration is loaded.
         Some(Command::Completions { .. }) => Ok(()),
     }
 }
 
-fn run_default(
-    cfg: &Config,
-    arch: Arch,
-    home: &Path,
-    ui: Ui,
-    yes: bool,
-    cancel: &Cancel,
-) -> Result<()> {
-    ui.intro("make-agy");
-    let report = service::check(cfg, arch, home)?;
+fn print_completions(shell: Shell) {
+    let mut cmd = Cli::command();
+    generate(shell, &mut cmd, "make-agy", &mut io::stdout());
+}
+
+/// Print `report` as JSON in `--json` mode, otherwise run the human-readable `render`.
+fn present<T: Serialize>(ui: Ui, report: &T, render: impl FnOnce()) -> Result<()> {
     if ui.is_json() {
-        ui.print_json(&report)?;
-        return Ok(());
+        ui.print_json(report)
+    } else {
+        render();
+        Ok(())
     }
-    ui.status_card(
+}
+
+fn show_status(ctx: &Context, report: &CheckReport) {
+    ctx.ui.status_card(
         report.installed_version.as_deref(),
         Some(&report.latest_version),
         report.update_available,
-        arch,
+        ctx.arch,
     );
+}
+
+fn cmd_check(ctx: &Context) -> Result<()> {
+    let report = service::check(ctx)?;
+    present(ctx.ui, &report, || show_status(ctx, &report))
+}
+
+fn cmd_install(ctx: &Context, args: &UpdateArgs, yes: bool) -> Result<()> {
+    ctx.ui.intro("make-agy");
+    let installed = service::install_or_update(ctx, &args.to_options(yes))?;
+    let summary = serde_json::json!({
+        "updated": installed.is_some(),
+        "version": installed.map(|release| release.version.to_string()),
+    });
+    present(ctx.ui, &summary, || ctx.ui.outro("Done"))
+}
+
+fn cmd_rollback(ctx: &Context, version: Option<&str>) -> Result<()> {
+    let restored = service::rollback(ctx, version)?;
+    present(ctx.ui, &restored, || {
+        ctx.ui
+            .success(&format!("Rolled back to {}", restored.version));
+    })
+}
+
+fn cmd_list(ctx: &Context) -> Result<()> {
+    let report = service::list(ctx)?;
+    present(ctx.ui, &report, || print_list(ctx.ui, &report))
+}
+
+fn print_list(ui: Ui, report: &ListReport) {
+    ui.info(&format!(
+        "Installed: {} ({})",
+        report
+            .installed_version
+            .as_deref()
+            .unwrap_or("not installed"),
+        report.install_dir.display()
+    ));
+    if report.backups.is_empty() {
+        ui.info("Backups: none");
+    }
+    for backup in &report.backups {
+        ui.info(&format!(
+            "Backup: {} ({})",
+            backup.version,
+            backup.modified.format("%Y-%m-%d %H:%M")
+        ));
+    }
+}
+
+fn cmd_agy(ui: Ui) -> Result<()> {
+    let report = service::update_agy("agy")?;
+    present(ui, &report, || {
+        ui.info(&format!(
+            "agy: {} -> {}",
+            report.before.as_deref().unwrap_or("unknown"),
+            report.after.as_deref().unwrap_or("unknown")
+        ));
+        if !report.output.is_empty() {
+            println!("{}", report.output);
+        }
+    })
+}
+
+fn cmd_desktop(ctx: &Context, remove: bool) -> Result<()> {
+    service::desktop_action(ctx, remove)?;
+    ctx.ui.success(if remove {
+        "Removed desktop entry and icon"
+    } else {
+        "Updated desktop entry and icon"
+    });
+    Ok(())
+}
+
+fn cmd_migrate(ctx: &Context, yes: bool) -> Result<()> {
+    let report = service::migrate("agy", ctx.home, ctx.ui, yes)?;
+    present(ctx.ui, &report, || {
+        if let Some(list) = &report.plugin_list {
+            println!("{list}");
+        }
+        ctx.ui.success("Migration check complete");
+    })
+}
+
+/// Default flow: show installed vs latest and offer to update.
+fn run_default(ctx: &Context, yes: bool) -> Result<()> {
+    let ui = ctx.ui;
+    ui.intro("make-agy");
+    let report = service::check(ctx)?;
+    if ui.is_json() {
+        return ui.print_json(&report);
+    }
+    show_status(ctx, &report);
     if !report.update_available {
         ui.outro("Already up to date");
         return Ok(());
     }
-    let proceed = if yes {
-        true
-    } else if ui.is_interactive() {
-        ui.confirm(&format!("Update to {}?", report.latest_version), true)?
-    } else {
-        false
-    };
+    let proceed = yes
+        || (ui.is_interactive()
+            && ui.confirm(&format!("Update to {}?", report.latest_version), true)?);
     if proceed {
         let opts = InstallOptions {
             yes,
             ..InstallOptions::default()
         };
-        service::install_or_update(cfg, arch, home, ui, &opts, cancel)?;
+        service::install_or_update(ctx, &opts)?;
     }
     ui.outro("Done");
     Ok(())

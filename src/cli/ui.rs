@@ -62,61 +62,53 @@ impl Ui {
         self.interactive
     }
 
-    pub fn intro(self, title: &str) {
+    /// Route `message` to the styled renderer or the plain-text fallback; silent in JSON mode.
+    fn emit(
+        self,
+        message: &str,
+        styled: impl FnOnce(&str) -> io::Result<()>,
+        plain: impl FnOnce(&str),
+    ) {
         match self.mode {
-            OutputMode::Styled => {
-                let _ = cliclack::intro(title);
-            }
-            OutputMode::Plain => println!("{title}"),
+            // A failed terminal write is not worth aborting the command over.
+            OutputMode::Styled => drop(styled(message)),
+            OutputMode::Plain => plain(message),
             OutputMode::Json => {}
         }
+    }
+
+    pub fn intro(self, title: &str) {
+        self.emit(title, |m| cliclack::intro(m), |m| println!("{m}"));
     }
 
     pub fn outro(self, message: &str) {
-        match self.mode {
-            OutputMode::Styled => {
-                let _ = cliclack::outro(message);
-            }
-            OutputMode::Plain => println!("{message}"),
-            OutputMode::Json => {}
-        }
+        self.emit(message, |m| cliclack::outro(m), |m| println!("{m}"));
     }
 
     pub fn info(self, message: &str) {
-        match self.mode {
-            OutputMode::Styled => {
-                let _ = cliclack::log::info(message);
-            }
-            OutputMode::Plain => println!("{message}"),
-            OutputMode::Json => {}
-        }
+        self.emit(message, |m| cliclack::log::info(m), |m| println!("{m}"));
     }
 
     pub fn success(self, message: &str) {
-        match self.mode {
-            OutputMode::Styled => {
-                let _ = cliclack::log::success(message);
-            }
-            OutputMode::Plain => println!("ok: {message}"),
-            OutputMode::Json => {}
-        }
+        self.emit(
+            message,
+            |m| cliclack::log::success(m),
+            |m| println!("ok: {m}"),
+        );
     }
 
     pub fn warn(self, message: &str) {
-        match self.mode {
-            OutputMode::Styled => {
-                let _ = cliclack::log::warning(message);
-            }
-            OutputMode::Plain => eprintln!("warning: {message}"),
-            OutputMode::Json => {}
-        }
+        self.emit(
+            message,
+            |m| cliclack::log::warning(m),
+            |m| eprintln!("warning: {m}"),
+        );
     }
 
+    /// Unlike the other levels, errors are also reported in JSON mode (on stderr).
     pub fn error(self, message: &str) {
         match self.mode {
-            OutputMode::Styled => {
-                let _ = cliclack::log::error(message);
-            }
+            OutputMode::Styled => drop(cliclack::log::error(message)),
             OutputMode::Plain | OutputMode::Json => eprintln!("error: {message}"),
         }
     }
@@ -131,34 +123,39 @@ impl Ui {
         if self.mode == OutputMode::Json {
             return;
         }
-        let installed_str = installed.unwrap_or("not installed");
-        let latest_str = latest.unwrap_or("unknown");
         let state = if update_available {
             "update available"
         } else {
             "up to date"
         };
+        // (label, value, highlighted)
+        let rows = [
+            ("arch:", arch.url_segment(), false),
+            ("installed:", installed.unwrap_or("not installed"), false),
+            ("latest:", latest.unwrap_or("unknown"), true),
+            ("status:", state, false),
+        ];
 
         if self.mode == OutputMode::Styled {
             let accent = Style::new().cyan().bold();
             let dim = Style::new().dim();
-            let body = format!(
-                "{} {}\n{} {}\n{} {}\n{} {}",
-                dim.apply_to("arch:     "),
-                arch.url_segment(),
-                dim.apply_to("installed:"),
-                installed_str,
-                dim.apply_to("latest:   "),
-                accent.apply_to(latest_str),
-                dim.apply_to("status:   "),
-                state
-            );
-            let _ = cliclack::note("Antigravity Desktop", body);
+            let body = rows
+                .iter()
+                .map(|&(label, value, highlighted)| {
+                    let value = if highlighted {
+                        accent.apply_to(value).to_string()
+                    } else {
+                        value.to_string()
+                    };
+                    format!("{} {value}", dim.apply_to(format!("{label:<10}")))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            drop(cliclack::note("Antigravity Desktop", body));
         } else {
-            println!("arch:      {}", arch.url_segment());
-            println!("installed: {installed_str}");
-            println!("latest:    {latest_str}");
-            println!("status:    {state}");
+            for (label, value, _) in rows {
+                println!("{label:<11}{value}");
+            }
         }
     }
 
@@ -176,13 +173,7 @@ impl Ui {
         cliclack::confirm(prompt)
             .initial_value(default)
             .interact()
-            .map_err(|err| {
-                if err.kind() == io::ErrorKind::Interrupted {
-                    AppError::Interrupted
-                } else {
-                    AppError::State(format!("prompt failed: {err}"))
-                }
-            })
+            .map_err(prompt_error("prompt"))
     }
 
     pub fn select<T: Clone + Eq>(self, prompt: &str, items: &[(T, &str, &str)]) -> Result<T> {
@@ -195,13 +186,7 @@ impl Ui {
         for (value, label, hint) in items {
             selector = selector.item(value.clone(), *label, *hint);
         }
-        selector.interact().map_err(|err| {
-            if err.kind() == io::ErrorKind::Interrupted {
-                AppError::Interrupted
-            } else {
-                AppError::State(format!("selection failed: {err}"))
-            }
-        })
+        selector.interact().map_err(prompt_error("selection"))
     }
 
     #[must_use]
@@ -217,6 +202,27 @@ impl Ui {
         }
     }
 
+    /// Run `work` under a spinner, finishing it with `done(&value)` or `failed` on error.
+    pub fn with_spinner<T>(
+        self,
+        start: &str,
+        done: impl FnOnce(&T) -> String,
+        failed: &str,
+        work: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let spinner = self.spinner(start);
+        match work() {
+            Ok(value) => {
+                spinner.stop(&done(&value));
+                Ok(value)
+            }
+            Err(err) => {
+                spinner.error(failed);
+                Err(err)
+            }
+        }
+    }
+
     #[must_use]
     pub fn progress(self, total: Option<u64>, message: &str) -> ProgressGuard {
         if self.mode == OutputMode::Styled {
@@ -228,6 +234,17 @@ impl Ui {
             }
         } else {
             ProgressGuard { inner: None, total }
+        }
+    }
+}
+
+/// Map a prompt I/O failure: Ctrl+C becomes [`AppError::Interrupted`], anything else a state error.
+fn prompt_error(what: &'static str) -> impl FnOnce(io::Error) -> AppError {
+    move |err| {
+        if err.kind() == io::ErrorKind::Interrupted {
+            AppError::Interrupted
+        } else {
+            AppError::State(format!("{what} failed: {err}"))
         }
     }
 }
@@ -278,6 +295,12 @@ impl ProgressGuard {
     pub fn stop(&self, message: &str) {
         if let Some(ref bar) = self.inner {
             bar.stop(message);
+        }
+    }
+
+    pub fn error(&self, message: &str) {
+        if let Some(ref bar) = self.inner {
+            bar.error(message);
         }
     }
 }
