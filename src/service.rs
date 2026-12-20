@@ -209,7 +209,10 @@ fn execute_transaction(
             release,
             &tarball,
             cfg.sha256.as_deref(),
-            &mut |done, _total| {
+            &mut |done, total| {
+                if let Some(len) = total {
+                    progress.set_length(len);
+                }
                 progress.set_position(done);
             },
             cancel,

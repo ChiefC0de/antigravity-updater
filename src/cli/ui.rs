@@ -220,17 +220,14 @@ impl Ui {
     #[must_use]
     pub fn progress(self, total: Option<u64>, message: &str) -> ProgressGuard {
         if self.mode == OutputMode::Styled {
-            let bar = cliclack::progress_bar(total.unwrap_or(0));
+            let bar = cliclack::progress_bar(total.unwrap_or(0)).with_download_template();
             bar.start(message);
             ProgressGuard {
                 inner: Some(bar),
-                last: 0,
+                total,
             }
         } else {
-            ProgressGuard {
-                inner: None,
-                last: 0,
-            }
+            ProgressGuard { inner: None, total }
         }
     }
 }
@@ -257,17 +254,24 @@ impl SpinnerGuard {
 /// Wrapper around `cliclack::ProgressBar`.
 pub struct ProgressGuard {
     inner: Option<ProgressBar>,
-    last: u64,
+    total: Option<u64>,
 }
 
 impl ProgressGuard {
+    /// Sets the expected total byte length once known (e.g. from HTTP headers).
+    pub fn set_length(&mut self, total: u64) {
+        if self.total == Some(total) {
+            return;
+        }
+        self.total = Some(total);
+        if let Some(ref bar) = self.inner {
+            bar.set_length(total);
+        }
+    }
+
     pub fn set_position(&mut self, done: u64) {
         if let Some(ref bar) = self.inner {
-            let delta = done.saturating_sub(self.last);
-            if delta > 0 {
-                bar.inc(delta);
-                self.last = done;
-            }
+            bar.set_position(done);
         }
     }
 
