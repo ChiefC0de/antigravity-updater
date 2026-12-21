@@ -1,12 +1,19 @@
 version: 2.1
 
+orbs:
+  github-cli: circleci/github-cli@3.0.1
+
 # Pinned to the latest stable toolchain; the MSRV (1.85, edition 2024) lives in Cargo.toml.
 # Cache keys carry the Rust minor (`cargo-1.100-...`): bump it together with the image tag.
 executors:
   rust:
+    parameters:
+      resource_class:
+        type: string
+        default: large
     docker:
       - image: cimg/rust:1.100.1
-    resource_class: large
+    resource_class: << parameters.resource_class >>
     environment:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: always
@@ -35,8 +42,9 @@ commands:
 
 jobs:
   fmt:
-    executor: rust
-    resource_class: small
+    executor:
+      name: rust
+      resource_class: small
     steps:
       - checkout
       - run: cargo fmt --all --check
@@ -61,9 +69,108 @@ jobs:
       - save_cargo_cache:
           scope: test
 
+  build_release:
+    parameters:
+      target_name:
+        type: string
+      resource_class:
+        type: string
+      asset:
+        type: string
+    executor:
+      name: rust
+      resource_class: << parameters.resource_class >>
+    steps:
+      - checkout
+      - restore_cargo_cache:
+          scope: release-<< parameters.target_name >>
+      - run:
+          name: Check formatting, lint, and tests
+          command: |
+            cargo fmt --all --check
+            cargo clippy --all-targets --all-features -- -D warnings
+            cargo test --all-targets
+      - run:
+          name: Build release binary
+          command: cargo build --release --locked
+      - run:
+          name: Package release archive
+          command: |
+            mkdir -p dist
+            tar -czf "dist/<< parameters.asset >>" -C target/release make-agy
+      - save_cargo_cache:
+          scope: release-<< parameters.target_name >>
+      - persist_to_workspace:
+          root: dist
+          paths:
+            - << parameters.asset >>
+
+  publish_release:
+    docker:
+      - image: cimg/base:stable
+    resource_class: small
+    steps:
+      - attach_workspace:
+          at: dist
+      - run:
+          name: Generate SHA256SUMS
+          command: |
+            (cd dist && sha256sum make-agy-*.tar.gz > SHA256SUMS)
+            cat dist/SHA256SUMS
+      - github-cli/setup
+      - run:
+          name: Publish GitHub Release
+          command: |
+            gh release create "${CIRCLE_TAG}" \
+              dist/make-agy-*.tar.gz \
+              dist/SHA256SUMS \
+              --repo ChiefC0de/antigravity-updater \
+              --generate-notes
+
 workflows:
   ci:
     jobs:
-      - fmt
-      - clippy
-      - test
+      - fmt:
+          filters:
+            tags:
+              ignore: /.*/
+      - clippy:
+          filters:
+            tags:
+              ignore: /.*/
+      - test:
+          filters:
+            tags:
+              ignore: /.*/
+
+  release:
+    jobs:
+      - build_release:
+          name: build-release-linux-x64
+          target_name: linux-x64
+          resource_class: large
+          asset: make-agy-linux-x64.tar.gz
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v.*/
+      - build_release:
+          name: build-release-linux-arm64
+          target_name: linux-arm64
+          resource_class: arm.large
+          asset: make-agy-linux-arm64.tar.gz
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v.*/
+      - publish_release:
+          requires:
+            - build-release-linux-x64
+            - build-release-linux-arm64
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v.*/

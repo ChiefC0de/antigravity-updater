@@ -1,9 +1,8 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  # Automatic tag releases moved to CircleCI (.circleci/config.yml).
+  # Keep manual dispatch as a fallback.
   workflow_dispatch:
 
 permissions:

@@ -25,11 +25,13 @@ docker compose run --rm dev cargo test --all-targets
 ```
 
 ## CI
-- **CircleCI** (`.circleci/config.yml`) runs `fmt`, `clippy`, and `test` in parallel on every push, using `cimg/rust` with a Cargo cache keyed on `Cargo.lock`.
+- **CircleCI** (`.circleci/config.yml`) runs:
+  - `ci` workflow (`fmt`, `clippy`, `test` in parallel) on every branch push, using `cimg/rust` with a Cargo cache keyed on `Cargo.lock`.
+  - `release` workflow on `v*` tags: builds `linux-x64` (`large`) and `linux-arm64` (`arm.large`), generates `SHA256SUMS`, and publishes the GitHub Release via `gh release create` (requires `GITHUB_TOKEN` in CircleCI Project Settings → Environment Variables).
 - The CI toolchain is pinned to the latest stable (currently `cimg/rust:1.100.1`). The MSRV stays `rust-version = "1.85"` in `Cargo.toml`.
 - When a new Rust stable ships, bump the image tag **and** the `cargo-<minor>-` cache key prefix in `.circleci/config.yml`.
 - Validate config changes with `circleci config validate .circleci/config.yml`.
-- **GitHub Actions** (`.github/workflows/release.yml`) only builds and publishes releases on `v*` tags.
+- **GitHub Actions** (`.github/workflows/release.yml`) is kept as a manual `workflow_dispatch` fallback.
 
 ## Safety
 Don't run `make-agy` against the real install directory, kill real processes, or write outside the repo/`/tmp` without asking first. Never commit secrets or `.env`.
