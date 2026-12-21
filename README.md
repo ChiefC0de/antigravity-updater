@@ -156,14 +156,14 @@ make-agy rollback 2.38.0
 
 ### 7. Recover from an interrupted update or crash
 
-If your computer lost power, your terminal closed, or you pressed `Ctrl+C` during an update, `make-agy` saves its transaction state in `<INSTALL_DIR>/.make-agy/state.json`.
+If your computer loses power, your terminal closes, or you press `Ctrl+C` during an update, `make-agy` saves its transaction state in `<INSTALL_DIR>/.make-agy/state.json`.
 
 The next time you run `make-agy`, it will offer to recover. You can also trigger recovery explicitly:
 
 ```bash
 make-agy recover              # interactive prompt
 make-agy recover --resume     # continue from where it stopped
-make-agy recover --rollback   # restore backup and clean temporary files
+make-agy recover --rollback   # restore backup and clean up temporary files
 make-agy recover --clean      # remove leftover staging files and state only
 ```
 
@@ -173,7 +173,7 @@ make-agy recover --clean      # remove leftover staging files and state only
 make-agy agy
 ```
 
-Runs `agy update` and prints the before/after version.
+Runs `agy update` and prints the before/after versions.
 
 ### 9. Fix or remove the desktop shortcut & icon
 
@@ -279,7 +279,7 @@ Copy `.env.example` to `~/.config/make-agy/.env` to customize:
 - **Resumable downloads:** Interrupted downloads resume cleanly using HTTP `Range` requests.
 - **Safe extraction:** Archives are extracted into a staging directory after rejecting absolute paths, `..`, escaping symlinks/hardlinks, and device/FIFO entries.
 - **Atomic swaps:** Old and new directories are swapped with `rename` on the same filesystem, minimizing the window where the app could be missing.
-- **Checksum verification:** `make-agy` verifies its own release archives against `SHA256SUMS` when available, and supports `MAKE_AGY_SHA256` for Antigravity tarballs.
+- **Checksum verification:** `make-agy` verifies its own release archives against `SHA256SUMS` when available and supports `MAKE_AGY_SHA256` for Antigravity tarballs.
 - **Script-friendly output:** Colored output and progress bars in interactive terminals; plain text or `--json` when piped or when `NO_COLOR` is set.
 
 ---
