@@ -1,0 +1,69 @@
+version: 2.1
+
+# Pinned to the latest stable toolchain; the MSRV (1.85, edition 2024) lives in Cargo.toml.
+# Cache keys carry the Rust minor (`cargo-1.100-...`): bump it together with the image tag.
+executors:
+  rust:
+    docker:
+      - image: cimg/rust:1.100.1
+    resource_class: large
+    environment:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+
+commands:
+  restore_cargo_cache:
+    parameters:
+      scope:
+        type: string
+    steps:
+      - restore_cache:
+          keys:
+            - cargo-1.100-<< parameters.scope >>-{{ arch }}-{{ checksum "Cargo.lock" }}
+            - cargo-1.100-<< parameters.scope >>-{{ arch }}-
+  save_cargo_cache:
+    parameters:
+      scope:
+        type: string
+    steps:
+      - save_cache:
+          key: cargo-1.100-<< parameters.scope >>-{{ arch }}-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry
+            - ~/.cargo/git
+            - target
+
+jobs:
+  fmt:
+    executor: rust
+    resource_class: small
+    steps:
+      - checkout
+      - run: cargo fmt --all --check
+
+  clippy:
+    executor: rust
+    steps:
+      - checkout
+      - restore_cargo_cache:
+          scope: clippy
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - save_cargo_cache:
+          scope: clippy
+
+  test:
+    executor: rust
+    steps:
+      - checkout
+      - restore_cargo_cache:
+          scope: test
+      - run: cargo test --all-targets
+      - save_cargo_cache:
+          scope: test
+
+workflows:
+  ci:
+    jobs:
+      - fmt
+      - clippy
+      - test
