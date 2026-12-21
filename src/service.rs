@@ -9,7 +9,7 @@ use semver::Version;
 use serde::Serialize;
 
 use crate::cli::ui::Ui;
-use crate::core::config::Config;
+use crate::core::config::{Config, GITHUB_REPO};
 use crate::core::domain::{Arch, Backup, Cancel, Release, Stage, TransactionState};
 use crate::core::error::{AppError, Result};
 use crate::install::http::Http;
@@ -249,11 +249,11 @@ fn self_update_at(
     current_version: &str,
 ) -> Result<SelfUpdateReport> {
     let http = ctx.http()?;
-    let release = http.fetch_github_release(api_base, &ctx.cfg.github_repo, ctx.arch)?;
+    let release = http.fetch_github_release(api_base, GITHUB_REPO, ctx.arch)?;
     let needs_update = is_update_available(Some(current_version), &release.version);
     if !needs_update {
         return Ok(SelfUpdateReport {
-            repo: ctx.cfg.github_repo.clone(),
+            repo: GITHUB_REPO.to_string(),
             current_version: current_version.to_string(),
             latest_version: release.version.to_string(),
             updated: false,
@@ -273,7 +273,7 @@ fn self_update_at(
 
     self_update::replace_executable_from_tarball(&archive_bytes, target_exe)?;
     Ok(SelfUpdateReport {
-        repo: ctx.cfg.github_repo.clone(),
+        repo: GITHUB_REPO.to_string(),
         current_version: current_version.to_string(),
         latest_version: release.version.to_string(),
         updated: true,
@@ -800,7 +800,6 @@ mod tests {
             auto_launch: false,
             stop_timeout: std::time::Duration::from_secs(5),
             keep_tarball: false,
-            github_repo: "ChiefC0de/antigravity-updater".to_string(),
             auto_self_update: false,
         };
         let app_dir = cfg.app_dir(Arch::X64);
@@ -874,7 +873,6 @@ mod tests {
             auto_launch: false,
             stop_timeout: std::time::Duration::from_secs(5),
             keep_tarball: false,
-            github_repo: "ChiefC0de/antigravity-updater".to_string(),
             auto_self_update: false,
         };
         let cancel = Arc::new(AtomicBool::new(false));

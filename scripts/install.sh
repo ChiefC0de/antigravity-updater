@@ -4,17 +4,22 @@
 #   curl -fsSL https://raw.githubusercontent.com/ChiefC0de/antigravity-updater/main/scripts/install.sh | sh
 #
 # Environment overrides:
-#   MAKE_AGY_GITHUB_REPO   GitHub owner/repo (default: ChiefC0de/antigravity-updater)
 #   MAKE_AGY_INSTALL_BIN   Target bin directory (default: $HOME/.local/bin)
 set -eu
 
-REPO="${MAKE_AGY_GITHUB_REPO:-ChiefC0de/antigravity-updater}"
+REPO="ChiefC0de/antigravity-updater"
 INSTALL_BIN="${MAKE_AGY_INSTALL_BIN:-$HOME/.local/bin}"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
-  x86_64)  ASSET="make-agy-linux-x64.tar.gz" ;;
-  aarch64) ASSET="make-agy-linux-arm64.tar.gz" ;;
+  x86_64)
+    ASSET="make-agy-linux-x64.tar.gz"
+    ;;
+  aarch64)
+    echo "error: prebuilt make-agy binaries are currently only available for x86_64 (detected: $ARCH)." >&2
+    echo "Build from source instead: https://github.com/${REPO}#building-from-source" >&2
+    exit 1
+    ;;
   *)
     echo "error: unsupported architecture: $ARCH" >&2
     exit 1
@@ -50,7 +55,7 @@ case ":${PATH}:" in
   *)
     echo ""
     echo "Add ${INSTALL_BIN} to your PATH in ~/.bashrc:"
-    echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+    echo "  export PATH=\"${INSTALL_BIN}:\$PATH\""
     echo "Then reload your shell:"
     echo "  source ~/.bashrc"
     ;;

@@ -9,9 +9,10 @@ use url::Url;
 use crate::core::domain::Arch;
 use crate::core::error::{AppError, Result};
 
+/// Canonical GitHub repository (`owner/repo`) for `make-agy` releases and self-updates.
+pub const GITHUB_REPO: &str = "ChiefC0de/antigravity-updater";
 const DEFAULT_INSTALL_DIR: &str = "~/.local/share/antigravity-desktop";
 const DEFAULT_DOWNLOAD_PAGE: &str = "https://antigravity.google/download/";
-const DEFAULT_GITHUB_REPO: &str = "ChiefC0de/antigravity-updater";
 const DEFAULT_BACKUP_COUNT: usize = 2;
 const DEFAULT_STOP_TIMEOUT_SECS: u64 = 15;
 
@@ -22,7 +23,6 @@ const KEY_SHA256: &str = "MAKE_AGY_SHA256";
 const KEY_AUTO_LAUNCH: &str = "MAKE_AGY_AUTO_LAUNCH";
 const KEY_STOP_TIMEOUT_SECS: &str = "MAKE_AGY_STOP_TIMEOUT_SECS";
 const KEY_KEEP_TARBALL: &str = "MAKE_AGY_KEEP_TARBALL";
-const KEY_GITHUB_REPO: &str = "MAKE_AGY_GITHUB_REPO";
 const KEY_AUTO_SELF_UPDATE: &str = "MAKE_AGY_AUTO_SELF_UPDATE";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +34,6 @@ pub struct Config {
     pub auto_launch: bool,
     pub stop_timeout: Duration,
     pub keep_tarball: bool,
-    pub github_repo: String,
     pub auto_self_update: bool,
 }
 
@@ -149,8 +148,6 @@ impl Config {
         let auto_self_update =
             parse_bool_opt(lookup(KEY_AUTO_SELF_UPDATE), KEY_AUTO_SELF_UPDATE, true)?;
 
-        let github_repo = parse_github_repo(lookup(KEY_GITHUB_REPO))?;
-
         let stop_timeout_secs = match lookup(KEY_STOP_TIMEOUT_SECS) {
             Some(raw) => {
                 let trimmed = raw.trim();
@@ -176,7 +173,6 @@ impl Config {
             auto_launch,
             stop_timeout: Duration::from_secs(stop_timeout_secs),
             keep_tarball,
-            github_repo,
             auto_self_update,
         })
     }
@@ -239,36 +235,6 @@ fn parse_bool_opt(raw: Option<String>, key: &str, default: bool) -> Result<bool>
     }
 }
 
-fn parse_github_repo(raw: Option<String>) -> Result<String> {
-    let Some(val) = raw else {
-        return Ok(DEFAULT_GITHUB_REPO.to_string());
-    };
-    let trimmed = val.trim();
-    if trimmed.is_empty() {
-        return Ok(DEFAULT_GITHUB_REPO.to_string());
-    }
-    let is_valid = matches!(
-        trimmed.split_once('/'),
-        Some((owner, repo))
-            if !owner.is_empty()
-                && !repo.is_empty()
-                && !repo.contains('/')
-                && owner
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
-                && repo
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
-    );
-    if !is_valid {
-        return Err(config_err(
-            KEY_GITHUB_REPO,
-            &format!("expected `owner/repo`, got `{trimmed}`"),
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
 fn read_env_file(path: &Path, required: bool) -> Result<HashMap<String, String>> {
     let mut map = HashMap::new();
     let iter = match dotenvy::from_path_iter(path) {
@@ -313,37 +279,16 @@ mod tests {
         assert!(!cfg.auto_launch);
         assert_eq!(cfg.stop_timeout, Duration::from_secs(15));
         assert!(!cfg.keep_tarball);
-        assert_eq!(cfg.github_repo, DEFAULT_GITHUB_REPO);
         assert!(cfg.auto_self_update);
     }
 
     #[test]
-    fn rejects_invalid_github_repo() {
-        for bad in ["just-a-repo", "a/b/c", "/repo", "owner/", "bad repo/name"] {
-            let err = Config::from_lookup(
-                |key| (key == KEY_GITHUB_REPO).then(|| bad.to_string()),
-                Path::new("/home/tester"),
-            )
-            .unwrap_err();
-            assert!(
-                err.to_string().contains(KEY_GITHUB_REPO),
-                "expected error for `{bad}`"
-            );
-        }
-    }
-
-    #[test]
-    fn accepts_valid_github_repo_and_self_update_flag() {
+    fn parses_auto_self_update_flag() {
         let cfg = Config::from_lookup(
-            |key| match key {
-                KEY_GITHUB_REPO => Some("org/custom-repo".to_string()),
-                KEY_AUTO_SELF_UPDATE => Some("false".to_string()),
-                _ => None,
-            },
+            |key| (key == KEY_AUTO_SELF_UPDATE).then(|| "false".to_string()),
             Path::new("/home/tester"),
         )
         .unwrap();
-        assert_eq!(cfg.github_repo, "org/custom-repo");
         assert!(!cfg.auto_self_update);
     }
 
