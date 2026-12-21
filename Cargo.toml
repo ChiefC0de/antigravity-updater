@@ -16,10 +16,6 @@ path = "src/lib.rs"
 name = "make-agy"
 path = "src/main.rs"
 
-[[example]]
-name = "preview_ui"
-test = false
-
 [lints.rust]
 unsafe_code = "forbid"
 
