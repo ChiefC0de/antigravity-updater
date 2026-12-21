@@ -18,6 +18,7 @@ use crate::core::error::{AppError, Result};
 const ALLOWED_GITHUB_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
     "api.github.com",
 ];
 const BINARY_NAME: &str = "make-agy";
@@ -231,6 +232,22 @@ mod tests {
         assert_eq!(rel.version, Version::new(1, 2, 3));
         assert_eq!(rel.asset_name, "make-agy-linux-x64.tar.gz");
         assert!(rel.checksums_url.is_some());
+    }
+
+    #[test]
+    fn allows_github_release_redirect_hosts() {
+        for raw in [
+            "https://github.com/ChiefC0de/antigravity-updater/releases/download/v1.2.3/make-agy-linux-x64.tar.gz",
+            "https://objects.githubusercontent.com/github-production-release-asset/foo",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/foo",
+            "https://api.github.com/repos/ChiefC0de/antigravity-updater/releases/latest",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert!(
+                validate_github_url(&url).is_ok(),
+                "expected {raw} to be allowed"
+            );
+        }
     }
 
     #[test]

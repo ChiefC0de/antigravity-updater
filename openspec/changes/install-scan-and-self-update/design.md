@@ -28,7 +28,7 @@
   - `make-agy-linux-x64.tar.gz` (for `Arch::X64`)
   - `make-agy-linux-arm64.tar.gz` (for `Arch::Arm64`)
   - `SHA256SUMS` (optional checksum manifest; verified whenever present)
-- URL allowlist for self-update downloads: `https://github.com/`, `https://objects.githubusercontent.com/`, `https://api.github.com/`.
+- URL allowlist for self-update downloads: `https://github.com/`, `https://objects.githubusercontent.com/`, `https://release-assets.githubusercontent.com/`, `https://api.github.com/`.
 - Binary replacement: extract `make-agy` from tarball to a temp file in the target executable's parent directory, set mode `0o755`, and `fs::rename` over the target path (atomic on Linux even while running).
 - Automatic self-update on startup:
   - Runs in `cli::dispatch` when `cfg.auto_self_update` is `true`, not `--json`, not `completions`, and not `self-update`.
