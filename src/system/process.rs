@@ -104,10 +104,16 @@ fn is_alive(pid: u32) -> bool {
 }
 
 /// Spawn `exe` detached (new session, null stdio) so it outlives us.
-pub fn launch_detached(exe: &Path) -> Result<()> {
+///
+/// When `no_sandbox` is `true`, `--no-sandbox` is passed to work around `AppArmor` userns limits.
+pub fn launch_detached(exe: &Path, no_sandbox: bool) -> Result<()> {
     // Use `setsid` to create a new session without unsafe `pre_exec`.
-    let setsid_result = Command::new("setsid")
-        .arg(exe)
+    let mut setsid = Command::new("setsid");
+    setsid.arg(exe);
+    if no_sandbox {
+        setsid.arg("--no-sandbox");
+    }
+    let setsid_result = setsid
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -116,8 +122,11 @@ pub fn launch_detached(exe: &Path) -> Result<()> {
     match setsid_result {
         Ok(_child) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Command::new(exe)
-                .stdin(Stdio::null())
+            let mut cmd = Command::new(exe);
+            if no_sandbox {
+                cmd.arg("--no-sandbox");
+            }
+            cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()

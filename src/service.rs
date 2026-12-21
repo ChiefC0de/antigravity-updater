@@ -398,8 +398,9 @@ impl<'a> Transaction<'a> {
         fs_ops::prune_backups(&cfg.backups_dir(), cfg.backup_count)?;
 
         let exe = archive::find_executable(&self.app_dir);
+        let mut no_sandbox = false;
         if let Some(exe) = &exe {
-            refresh_desktop_entry(self.ctx.home, &self.app_dir, exe)?;
+            no_sandbox = refresh_desktop_entry(self.ctx.home, &self.app_dir, exe, self.ctx.ui)?;
         }
 
         if self.opts.keep_tarball.unwrap_or(cfg.keep_tarball) && self.tarball.is_file() {
@@ -416,7 +417,7 @@ impl<'a> Transaction<'a> {
         if self.opts.launch.unwrap_or(cfg.auto_launch)
             && let Some(exe) = &exe
         {
-            process::launch_detached(exe)?;
+            process::launch_detached(exe, no_sandbox)?;
             self.ctx.ui.info("Launched Antigravity");
         }
 
@@ -428,10 +429,55 @@ impl<'a> Transaction<'a> {
 }
 
 /// (Re)write the `.desktop` entry for `exe`, using the icon bundled in the app when present.
-fn refresh_desktop_entry(home: &Path, app_dir: &Path, exe: &Path) -> Result<()> {
+///
+/// Returns `true` if `--no-sandbox` was added as a fallback for `AppArmor` userns restrictions.
+fn refresh_desktop_entry(home: &Path, app_dir: &Path, exe: &Path, ui: Ui) -> Result<bool> {
+    let no_sandbox = ensure_launchable(exe, ui);
     let (entries_dir, icon_dir) = desktop::default_dirs(home);
     let icon = archive::read_asar_file(app_dir, "icon.png").ok();
-    desktop::write_entry(&entries_dir, &icon_dir, exe, icon.as_deref())
+    desktop::write_entry(&entries_dir, &icon_dir, exe, icon.as_deref(), no_sandbox)?;
+    Ok(no_sandbox)
+}
+
+/// Ensure Antigravity can start when `AppArmor` restricts unprivileged user namespaces.
+///
+/// In interactive mode, offers once to install `/etc/apparmor.d/antigravity` via `sudo`.
+/// Returns `true` when the `--no-sandbox` fallback should be used.
+fn ensure_launchable(exe: &Path, ui: Ui) -> bool {
+    let sysctl = Path::new(desktop::USERNS_SYSCTL_PATH);
+    let profile = Path::new(desktop::APPARMOR_PROFILE_PATH);
+    if !desktop::needs_sandbox_workaround(exe, sysctl, profile) {
+        return false;
+    }
+
+    if ui.is_interactive() {
+        let prompt = format!(
+            "AppArmor restricts user namespaces on this system. \
+             Configure {} with sudo to keep sandboxing enabled?",
+            desktop::APPARMOR_PROFILE_PATH
+        );
+        if ui.confirm(&prompt, true).unwrap_or(false) {
+            match desktop::install_apparmor_profile(exe, profile) {
+                Ok(()) => {
+                    ui.success(&format!(
+                        "Configured AppArmor profile {}",
+                        desktop::APPARMOR_PROFILE_PATH
+                    ));
+                    return false;
+                }
+                Err(err) => {
+                    ui.warn(&format!("Failed to configure AppArmor profile: {err}"));
+                }
+            }
+        }
+    }
+
+    ui.warn(&format!(
+        "Using --no-sandbox fallback because AppArmor restricts user namespaces. \
+         Re-run `make-agy desktop` to configure {} with sudo.",
+        desktop::APPARMOR_PROFILE_PATH
+    ));
+    true
 }
 
 /// Roll back to `version` (or the newest backup).
@@ -446,7 +492,7 @@ pub fn rollback(ctx: &Context, version: Option<&str>) -> Result<Backup> {
     )?;
     fs_ops::write_installed_version(&ctx.cfg.install_dir, &restored.version)?;
     if let Some(exe) = archive::find_executable(&app_dir) {
-        refresh_desktop_entry(ctx.home, &app_dir, &exe)?;
+        let _ = refresh_desktop_entry(ctx.home, &app_dir, &exe, ctx.ui)?;
     }
     Ok(restored)
 }
@@ -492,7 +538,8 @@ pub fn desktop_action(ctx: &Context, remove: bool) -> Result<()> {
             app_dir.display()
         ))
     })?;
-    refresh_desktop_entry(ctx.home, &app_dir, &exe)
+    let _ = refresh_desktop_entry(ctx.home, &app_dir, &exe, ctx.ui)?;
+    Ok(())
 }
 
 /// Detect other harnesses and optionally import supported plugins into `agy`.
