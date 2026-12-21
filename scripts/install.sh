@@ -15,10 +15,8 @@ case "$ARCH" in
   x86_64)
     ASSET="make-agy-linux-x64.tar.gz"
     ;;
-  aarch64)
-    echo "error: prebuilt make-agy binaries are currently only available for x86_64 (detected: $ARCH)." >&2
-    echo "Build from source instead: https://github.com/${REPO}#building-from-source" >&2
-    exit 1
+  aarch64|arm64)
+    ASSET="make-agy-linux-arm64.tar.gz"
     ;;
   *)
     echo "error: unsupported architecture: $ARCH" >&2

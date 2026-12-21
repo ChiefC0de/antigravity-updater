@@ -18,7 +18,7 @@ It checks for a new version, downloads it safely, keeps backups of your previous
 
 ## Quick Install
 
-### Option 1: One-line installer (recommended, Linux `x86_64`)
+### Option 1: One-line installer (recommended, Linux `x86_64` & `arm64`)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ChiefC0de/antigravity-updater/main/scripts/install.sh | sh
@@ -39,7 +39,7 @@ export PATH="$HOME/.local/bin:$PATH"
 source ~/.bashrc
 ```
 
-> **Note on CPU architectures:** Prebuilt `make-agy` release binaries are currently built for **Linux `x86_64` (`linux-x64`)** only. On **Linux `arm64` (`aarch64`)**, build `make-agy` from source (below). Antigravity Desktop downloads themselves support both `linux-x64` and `linux-arm64`.
+> **Note on CPU architectures:** Prebuilt `make-agy` release binaries are built for **Linux `x86_64` (`linux-x64`)** and **Linux `arm64` (`aarch64` / `linux-arm64`)**. Antigravity Desktop downloads also support both architectures.
 
 ### Option 2: Building from source
 
