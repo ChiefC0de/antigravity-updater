@@ -69,6 +69,8 @@ pub enum Command {
     Migrate,
     /// Recover from an interrupted install/update transaction.
     Recover(RecoverArgs),
+    /// Check GitHub Releases and update `make-agy` itself.
+    SelfUpdate,
     /// Print shell completion script.
     Completions {
         /// Target shell.
@@ -172,6 +174,10 @@ fn dispatch(cli: Cli, ui: Ui, cancel: &Cancel) -> Result<()> {
     let ctx = Context::new(&cfg, arch, &home, ui, cancel);
     let yes = cli.yes;
 
+    if !matches!(cli.command, Some(Command::SelfUpdate)) {
+        service::maybe_auto_self_update(&ctx);
+    }
+
     match cli.command {
         None => run_default(&ctx, yes),
         Some(Command::Check) => cmd_check(&ctx),
@@ -188,6 +194,7 @@ fn dispatch(cli: Cli, ui: Ui, cancel: &Cancel) -> Result<()> {
             };
             service::recover(&ctx, args.choice(), &opts)
         }
+        Some(Command::SelfUpdate) => cmd_self_update(&ctx),
         // Already handled before configuration is loaded.
         Some(Command::Completions { .. }) => Ok(()),
     }
@@ -219,11 +226,33 @@ fn show_status(ctx: &Context, report: &CheckReport) {
 
 fn cmd_check(ctx: &Context) -> Result<()> {
     let report = service::check(ctx)?;
-    present(ctx.ui, &report, || show_status(ctx, &report))
+    present(ctx.ui, &report, || {
+        show_status(ctx, &report);
+        service::show_config_advice(ctx.ui, &report.config_advice);
+    })
+}
+
+fn cmd_self_update(ctx: &Context) -> Result<()> {
+    let report = service::self_update_make_agy(ctx)?;
+    present(ctx.ui, &report, || {
+        if report.updated {
+            ctx.ui.success(&format!(
+                "Updated make-agy: {} -> {} ({})",
+                report.current_version, report.latest_version, report.repo
+            ));
+        } else {
+            ctx.ui.success(&format!(
+                "make-agy is already up to date ({})",
+                report.current_version
+            ));
+        }
+    })
 }
 
 fn cmd_install(ctx: &Context, args: &UpdateArgs, yes: bool) -> Result<()> {
     ctx.ui.intro("make-agy");
+    let (_, advice) = service::discover_and_advise(ctx);
+    service::show_config_advice(ctx.ui, &advice);
     let installed = service::install_or_update(ctx, &args.to_options(yes))?;
     let summary = serde_json::json!({
         "updated": installed.is_some(),
@@ -314,6 +343,7 @@ fn run_default(ctx: &Context, yes: bool) -> Result<()> {
         return ui.print_json(&report);
     }
     show_status(ctx, &report);
+    service::show_config_advice(ui, &report.config_advice);
     if !report.update_available {
         ui.outro("Already up to date");
         return Ok(());

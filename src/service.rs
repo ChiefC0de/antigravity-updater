@@ -13,11 +13,13 @@ use crate::core::config::Config;
 use crate::core::domain::{Arch, Backup, Cancel, Release, Stage, TransactionState};
 use crate::core::error::{AppError, Result};
 use crate::install::http::Http;
-use crate::install::{archive, fs_ops};
+use crate::install::{archive, fs_ops, self_update};
+use crate::system::discovery::{self, ConfigAdvice, DiscoveredInstall};
 use crate::system::{agy, desktop, process};
 
 const STATE_SCHEMA: u32 = 1;
 const TARBALL_NAME: &str = "Antigravity.tar.gz";
+const GITHUB_API_BASE: &str = "https://api.github.com";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckReport {
@@ -26,6 +28,16 @@ pub struct CheckReport {
     pub latest_version: String,
     pub download_url: String,
     pub update_available: bool,
+    pub discovered_installs: Vec<DiscoveredInstall>,
+    pub config_advice: ConfigAdvice,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SelfUpdateReport {
+    pub repo: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub updated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,12 +171,112 @@ pub fn main_log_path(home: &Path) -> PathBuf {
 pub fn check(ctx: &Context) -> Result<CheckReport> {
     let installed = ctx.installed_version();
     let release = ctx.latest_release()?;
+    let (discovered_installs, config_advice) = discover_and_advise(ctx);
     Ok(CheckReport {
         arch: ctx.arch.url_segment().to_string(),
         update_available: is_update_available(installed.as_deref(), &release.version),
         installed_version: installed,
         latest_version: release.version.to_string(),
         download_url: release.url.to_string(),
+        discovered_installs,
+        config_advice,
+    })
+}
+
+/// Scan existing Antigravity installations and build `.env` / `~/.bashrc` advice.
+#[must_use]
+pub fn discover_and_advise(ctx: &Context) -> (Vec<DiscoveredInstall>, ConfigAdvice) {
+    let log = main_log_path(ctx.home);
+    let installs = discovery::scan_default(ctx.home, ctx.arch, &ctx.cfg.install_dir, &log);
+    let path_env = std::env::var("PATH").ok();
+    let bashrc_text = fs::read_to_string(ctx.home.join(".bashrc")).ok();
+    let advice = discovery::build_advice(
+        &installs,
+        &ctx.cfg.install_dir,
+        ctx.home,
+        path_env.as_deref(),
+        bashrc_text.as_deref(),
+    );
+    (installs, advice)
+}
+
+/// Render any `.env` / `~/.bashrc` recommendations to the UI.
+pub fn show_config_advice(ui: Ui, advice: &ConfigAdvice) {
+    for note in &advice.env_notes {
+        ui.warn(note);
+    }
+    for note in &advice.bashrc_notes {
+        ui.info(note);
+    }
+}
+
+/// Check GitHub Releases for a newer `make-agy` binary and atomically replace the current executable.
+pub fn self_update_make_agy(ctx: &Context) -> Result<SelfUpdateReport> {
+    let current_exe = std::env::current_exe()
+        .map_err(|err| AppError::State(format!("locate current executable: {err}")))?;
+    self_update_at(
+        ctx,
+        GITHUB_API_BASE,
+        &current_exe,
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// Best-effort automatic self-update called on startup; never fails the caller's command.
+pub fn maybe_auto_self_update(ctx: &Context) {
+    if !ctx.cfg.auto_self_update || ctx.ui.is_json() {
+        return;
+    }
+    match self_update_make_agy(ctx) {
+        Ok(report) if report.updated => {
+            ctx.ui.success(&format!(
+                "Updated make-agy from GitHub Releases: {} -> {}",
+                report.current_version, report.latest_version
+            ));
+        }
+        Ok(_) => {}
+        Err(err) => {
+            ctx.ui
+                .warn(&format!("Skipped automatic make-agy self-update: {err}"));
+        }
+    }
+}
+
+fn self_update_at(
+    ctx: &Context,
+    api_base: &str,
+    target_exe: &Path,
+    current_version: &str,
+) -> Result<SelfUpdateReport> {
+    let http = ctx.http()?;
+    let release = http.fetch_github_release(api_base, &ctx.cfg.github_repo, ctx.arch)?;
+    let needs_update = is_update_available(Some(current_version), &release.version);
+    if !needs_update {
+        return Ok(SelfUpdateReport {
+            repo: ctx.cfg.github_repo.clone(),
+            current_version: current_version.to_string(),
+            latest_version: release.version.to_string(),
+            updated: false,
+        });
+    }
+
+    let archive_bytes = http.download_github_asset(&release.asset_url)?;
+    if let Some(checksums_url) = &release.checksums_url {
+        let manifest_bytes = http.download_github_asset(checksums_url)?;
+        let manifest = String::from_utf8_lossy(&manifest_bytes);
+        if let Some(expected_sha) =
+            self_update::parse_checksum_for_asset(&manifest, &release.asset_name)
+        {
+            self_update::verify_bytes_sha256(&archive_bytes, &expected_sha)?;
+        }
+    }
+
+    self_update::replace_executable_from_tarball(&archive_bytes, target_exe)?;
+    Ok(SelfUpdateReport {
+        repo: ctx.cfg.github_repo.clone(),
+        current_version: current_version.to_string(),
+        latest_version: release.version.to_string(),
+        updated: true,
     })
 }
 
@@ -688,6 +800,8 @@ mod tests {
             auto_launch: false,
             stop_timeout: std::time::Duration::from_secs(5),
             keep_tarball: false,
+            github_repo: "ChiefC0de/antigravity-updater".to_string(),
+            auto_self_update: false,
         };
         let app_dir = cfg.app_dir(Arch::X64);
         let bkp = cfg.backups_dir().join("1.0.0");
@@ -760,6 +874,8 @@ mod tests {
             auto_launch: false,
             stop_timeout: std::time::Duration::from_secs(5),
             keep_tarball: false,
+            github_repo: "ChiefC0de/antigravity-updater".to_string(),
+            auto_self_update: false,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let ctx = Context::new(

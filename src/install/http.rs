@@ -17,6 +17,7 @@ use url::Url;
 
 use crate::core::domain::{Arch, Cancel, Release};
 use crate::core::error::{AppError, Result};
+use crate::install::self_update::{self, SelfUpdateRelease};
 
 const ALLOWED_HOST: &str = "storage.googleapis.com";
 const ALLOWED_PATH_PREFIX: &str = "/antigravity-public/antigravity-hub/";
@@ -151,6 +152,62 @@ impl Http {
     pub fn fetch_latest(&self, page: &Url, arch: Arch) -> Result<Release> {
         self.runtime
             .block_on(fetch_latest(&self.client, page, arch))
+    }
+
+    /// Fetch the latest `make-agy` release metadata from GitHub Releases.
+    pub fn fetch_github_release(
+        &self,
+        api_base: &str,
+        repo: &str,
+        arch: Arch,
+    ) -> Result<SelfUpdateRelease> {
+        let url = self_update::github_latest_release_url(api_base, repo)?;
+        let body = self.runtime.block_on(async {
+            let response = self
+                .client
+                .get(url.clone())
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+                .send()
+                .await
+                .map_err(|err| AppError::Network(format!("GET {url}: {err}")))?;
+            if !response.status().is_success() {
+                return Err(AppError::Network(format!(
+                    "GET {url} returned HTTP {}",
+                    response.status()
+                )));
+            }
+            response
+                .text()
+                .await
+                .map_err(|err| AppError::Network(format!("read {url}: {err}")))
+        })?;
+        self_update::parse_github_release(&body, arch)
+    }
+
+    /// Download a validated HTTPS GitHub release asset into memory.
+    pub fn download_github_asset(&self, url: &Url) -> Result<Vec<u8>> {
+        self_update::validate_github_url(url)?;
+        self.runtime.block_on(async {
+            let response = self
+                .client
+                .get(url.clone())
+                .send()
+                .await
+                .map_err(|err| AppError::Network(format!("GET {url}: {err}")))?;
+            if !response.status().is_success() {
+                return Err(AppError::Network(format!(
+                    "GET {url} returned HTTP {}",
+                    response.status()
+                )));
+            }
+            let final_url = response.url().clone();
+            self_update::validate_github_url(&final_url)?;
+            let bytes = response
+                .bytes()
+                .await
+                .map_err(|err| AppError::Network(format!("read {url}: {err}")))?;
+            Ok(bytes.to_vec())
+        })
     }
 
     /// Download `release` to `dest` via a resumable `<dest>.part` file.
